@@ -1,0 +1,117 @@
+
+name: Build NEXORA CLIENT 1.2
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract Source
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Filter "*SOURCE*.zip" -Recurse | Select-Object -First 1
+          if (!$zip) { throw "Source ZIP not found" }
+
+          Expand-Archive -Path $zip.FullName -DestinationPath "source" -Force
+
+          $script = Get-ChildItem -Path "source" -Filter "nexora.py" -Recurse | Select-Object -First 1
+          if (!$script) { throw "nexora.py not found" }
+
+          "APP_DIR=$($script.DirectoryName)" | Out-File $env:GITHUB_ENV -Append
+
+          $mod = Join-Path $script.DirectoryName "NEXORA_MOD"
+          if (!(Test-Path (Join-Path $mod "build.gradle"))) {
+            throw "Mod build.gradle not found"
+          }
+
+          "MOD_DIR=$mod" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '2.14.1'
+
+      - name: Build Forge Mod
+        shell: pwsh
+        run: |
+          Push-Location $env:MOD_DIR
+          try {
+            gradle --no-daemon clean build
+            if ($LASTEXITCODE -ne 0) {
+              throw "Forge build failed"
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Copy Mod
+        shell: pwsh
+        run: |
+          $jar = Join-Path $env:MOD_DIR "build/libs/NexoraClient-1.0.0.jar"
+          if (!(Test-Path $jar)) {
+            throw "Mod JAR not found"
+          }
+
+          $mods = Join-Path $env:APP_DIR "mods"
+          New-Item -ItemType Directory -Force -Path $mods | Out-Null
+          Copy-Item $jar (Join-Path $mods "NexoraClient-1.0.0.jar") -Force
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        shell: pwsh
+        run: |
+          Push-Location $env:APP_DIR
+          try {
+            python -m pip install --upgrade pip
+            python -m pip install -r requirements.txt pyinstaller
+            if ($LASTEXITCODE -ne 0) {
+              throw "Dependencies failed"
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Build EXE
+        shell: pwsh
+        run: |
+          Push-Location $env:APP_DIR
+          try {
+            python -m PyInstaller --noconfirm --clean --onefile --windowed --name "NEXORA CLIENT" --collect-all minecraft_launcher_lib --collect-all keyring --hidden-import keyring.backends.Windows --add-data "mods/NexoraClient-1.0.0.jar;mods" nexora.py
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "EXE build failed"
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Upload Build
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEXORA-CLIENT-1.2-Windows
+          path: |
+            source/**/dist/NEXORA CLIENT.exe
+            source/**/mods/NexoraClient-1.0.0.jar
+          if-no-files-found: error
